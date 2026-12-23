@@ -1,0 +1,175 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TypeRush 2.0</title>
+<style>
+@font-face{font-family:L;src:url(font.ttf)}
+:root{--bg:#0a1b2e;--fg:#eef4fa;--dim:#647d99;--blue:#3aa7e0;--amber:#faa21b;--bad:#ff6b6b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px L,sans-serif}
+main,header{max-width:900px;margin:auto;padding:20px}
+header{display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+.logo{background:#fff;color:#00629b;border-radius:6px;padding:6px 10px;height:44px;display:flex;align-items:center}
+.logo img{height:32px}
+h1{margin:0;flex:1;font-size:28px;font-style:italic}
+select{font:inherit;background:var(--bg);color:var(--fg);padding:8px;border-radius:8px}
+button,input{font:inherit;border-radius:8px;border:1px solid var(--dim);background:none;color:var(--fg);padding:10px 16px}
+button{cursor:pointer}button:focus-visible,input:focus{outline:2px solid var(--amber)}
+.go{background:var(--amber);border-color:var(--amber);color:var(--bg)}
+[hidden]{display:none!important}
+#words{font-size:28px;line-height:1.7;height:5.1em;overflow:hidden;color:var(--dim);cursor:text;transition:opacity .2s}
+#inner{position:relative;transition:transform .25s ease}
+#words span{display:inline-block;margin-right:.55em}
+#words b,#words i,#words s{font-weight:400;font-style:normal;text-decoration:none;transition:color .1s}
+#words b{color:var(--fg)}#words i{color:var(--bad)}
+#caret{position:absolute;left:0;top:0;width:3px;height:1.2em;border-radius:2px;background:var(--amber);transition:transform .11s ease-out}
+.loading{opacity:.35}
+#game:not([hidden]),#clock:not(:empty){animation:in .25s ease}
+@keyframes in{from{opacity:0}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+#type{position:absolute;opacity:0}
+.big{font-size:56px;color:var(--amber);margin:8px 0}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:10px;border-bottom:1px solid #1d3450}
+th{color:var(--dim);font-weight:400}tr:first-child td{color:var(--amber)}
+.err{color:var(--bad)}.scroll{overflow-x:auto}h2{margin-top:48px}
+</style></head><body>
+<header>
+<span class="logo"><img src="img/ieee.png" alt="IEEE" onerror="this.replaceWith('IEEE')"></span>
+<span class="logo"><img src="img/ieee-cs.png" alt="IEEE Computer Society" onerror="this.replaceWith('IEEE CS')"></span>
+<h1>TypeRush 2.0</h1><span id="who"></span><button id="out" hidden>Log out</button>
+</header>
+<main>
+<form id="login"><p>Enter your full name to join the competition.</p>
+<input id="name" placeholder="Full name" maxlength="50" required autocomplete="name"> <button class="go">Join</button></form>
+<section id="game" hidden><p><select id="mode" aria-label="Test mode"></select>
+<label><input type="checkbox" id="punct"> punctuation</label> <label><input type="checkbox" id="nums"> numbers</label></p><div class="big" id="clock"></div><div id="words"></div><input id="type" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Type the words shown">
+<p id="info"></p><button id="next" class="go">Next test</button> <small>Tab restarts</small></section>
+<p class="err" id="err" role="alert"></p>
+<h2>Leaderboard: <span id="title"></span></h2><div class="scroll"><table><thead><tr><th>Rank</th><th>Name</th><th>WPM</th><th>Accuracy</th><th>Raw</th><th>Consistency</th></tr></thead><tbody id="rows"></tbody></table></div>
+</main>
+<script src="config.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let me=JSON.parse(localStorage.getItem("tr")||"null"),words=[],seq=0,going,typed="",state="idle",timer,test,began,hits,misses,samples,lastLen,lastAt;
+const MODES=["time 15","time 30","time 60","time 120","words 10","words 25","words 50","words 100"];
+MODES.forEach(m=>$("mode").add(new Option(m,m)));$("mode").value="time 60";
+async function api(action,body){
+  const r=await fetch(API_URL,{method:"POST",body:JSON.stringify({action,...body})}),d=await r.json();
+  if(d.error)throw Error(d.error);return d;
+}
+const fail=e=>$("err").textContent=e.message;
+async function login(name,token){
+  $("err").textContent="Joining…";
+  try{
+    me=await api("login",{name,token});localStorage.setItem("tr",JSON.stringify(me));
+    $("err").textContent="";$("login").hidden=true;$("game").hidden=$("out").hidden=false;$("who").textContent=me.name;
+    if(me.lock){$("mode").value=me.lock;$("mode").disabled=$("punct").disabled=$("nums").disabled=true}
+    start();
+  }catch(e){fail(e)}
+}
+const tries=n=>n===null?"":` ${n} attempt(s) left.`;
+const boardKey=()=>test?test.key:$("mode").value;
+async function start(){
+  clearInterval(timer);state="idle";typed=$("type").value="";hits=misses=lastLen=0;samples=[];$("err").textContent="";
+  const id=++seq;$("words").hidden=false;$("words").classList.add("loading");$("info").textContent="Loading words…";$("clock").textContent="";
+  try{
+    const d=await api("start",{token:me.token,mode:$("mode").value,punct:$("punct").checked,nums:$("nums").checked});
+    if(id!==seq)return;
+    test=d;words=d.words;typed=$("type").value="";state="ready";$("clock").textContent=d.type==="time"?d.n:`0/${d.n}`;
+    $("words").classList.remove("loading");$("info").textContent="The timer starts when you type."+tries(d.left);build();$("type").focus();load();
+  }catch(e){if(id===seq){$("words").hidden=true;$("info").textContent=e.message}}
+}
+const clean=c=>c.replace(/[&<>]/g,"");
+function paint(i,got,cur){
+  const el=$("inner").children[i];if(!el||el.id)return;
+  const w=words[i],g=got[i]||"";let out="";
+  for(let j=0;j<Math.max(w.length,g.length);j++){
+    const tag=j>=g.length?(i<cur?"i":"s"):g[j]===w[j]?"b":"i";
+    out+=`<${tag}>${clean(w[j]||g[j])}</${tag}>`;
+  }
+  if(el.innerHTML!==out)el.innerHTML=out;
+}
+function caret(){
+  const got=typed.split(" "),cur=got.length-1,el=$("inner").children[cur],c=$("caret");
+  if(!el||el.id)return;
+  const n=got[cur].length,l=el.children[Math.min(n,el.children.length-1)];
+  const x=l.offsetLeft+(n>=el.children.length?l.offsetWidth:0);
+  c.style.transform=`translate(${x-1}px,${l.offsetTop}px)`;
+  $("inner").style.transform=`translateY(-${Math.max(0,el.offsetTop-el.offsetHeight)}px)`;
+}
+function build(){
+  $("words").innerHTML='<div id="inner">'+words.map(()=>"<span></span>").join("")+'<div id="caret"></div></div>';
+  words.forEach((w,i)=>paint(i,[],0));caret();
+}
+function draw(){
+  const got=typed.split(" "),cur=got.length-1;
+  for(let i=Math.max(0,cur-1);i<=cur+1;i++)paint(i,got,cur);
+  caret();
+}
+addEventListener("resize",()=>{if($("inner"))caret()});
+document.fonts.ready.then(()=>{if($("inner"))caret()});
+function sample(now){
+  const secs=(now-lastAt)/1000;
+  if(secs>=.5){samples.push((typed.length-lastLen>0?typed.length-lastLen:0)*12/secs);lastLen=typed.length;lastAt=now}
+}
+$("type").oninput=e=>{
+  if(state!=="ready"&&state!=="running")return;
+  let v=e.target.value.replace(/^ +/,"").replace(/ {2,}/g," ");
+  const parts=v.split(" "),w=words[parts.length-1]||"";
+  if(parts.at(-1).length>w.length+20)v=typed;
+  // count every new keystroke, so corrected mistakes still lower accuracy
+  if(v.length>typed.length)for(let i=typed.length;i<v.length;i++){
+    const p=v.slice(0,i+1).split(" "),n=p.length-1,g=p[n];
+    const ok=v[i]===" "?p[n-1]===words[n-1]:g[g.length-1]===(words[n]||"")[g.length-1];
+    ok?hits++:misses++;
+  }
+  typed=e.target.value=v;draw();
+  if(state==="ready"){
+    state="running";began=lastAt=Date.now();
+    timer=setInterval(()=>{
+      const now=Date.now();if(now-lastAt>=1000)sample(now);
+      if(test.type==="time"){const s=Math.ceil((began+test.n*1000-now)/1000);$("clock").textContent=Math.max(s,0);if(s<=0)finish()}
+    },100);
+    going=api("go",{token:me.token});going.catch(x=>{clearInterval(timer);state="idle";fail(x)});
+  }
+  const t=typed.split(" ");
+  if(test.type==="words"){
+    $("clock").textContent=`${Math.min(t.length-1,test.n)}/${test.n}`;
+    if(t.length>test.n||(t.length===test.n&&t.at(-1)===words.at(-1)))finish();
+  }
+};
+// like Monkeytype, a correctly typed word cannot be reopened
+$("type").onkeydown=e=>{
+  const t=typed.split(" ");
+  if(e.key==="Backspace"&&typed.endsWith(" ")&&t.at(-2)===words[t.length-2])e.preventDefault();
+  if(["ArrowLeft","ArrowUp","Home"].includes(e.key))e.preventDefault();
+};
+$("type").onbeforeinput=e=>{
+  const t=typed.split(" ");
+  if(e.inputType.startsWith("delete")&&typed.endsWith(" ")&&t.at(-2)===words[t.length-2])e.preventDefault();
+};
+async function finish(){
+  if(state!=="running")return;
+  const now=Date.now(),ms=now-began;sample(now);clearInterval(timer);state="idle";$("type").blur();$("words").hidden=true;
+  try{
+    $("info").textContent="Saving your result…";await going;
+    const r=await api("finish",{token:me.token,typed,ms,hits,misses,samples});
+    $("clock").textContent=r.wpm+" WPM"+(r.pb?" (new best)":"");
+    $("info").textContent=`${r.accuracy}% accuracy, ${r.raw} raw, ${r.consistency}% consistency. Characters (correct/incorrect/extra/missed): ${r.chars}.`+tries(r.left);
+    load();
+  }catch(e){fail(e)}
+}
+async function load(){
+  try{
+    $("title").textContent=boardKey();const key=boardKey(),list=await (await fetch(API_URL+"?mode="+encodeURIComponent(key))).json();if(key!==boardKey())return;
+    $("rows").replaceChildren(...list.map((p,i)=>{const tr=document.createElement("tr");
+      [i+1,p.name,p.wpm,p.accuracy+"%",p.raw,p.consistency+"%"].forEach(v=>tr.insertCell().textContent=v);return tr}));
+  }catch{}
+}
+["paste","drop"].forEach(n=>$("type").addEventListener(n,e=>e.preventDefault()));
+$("words").onclick=()=>$("type").focus();
+$("next").onclick=start;
+["mode","punct","nums"].forEach(i=>$(i).onchange=start);
+document.addEventListener("keydown",e=>{if(e.key==="Tab"&&!$("game").hidden){e.preventDefault();start()}});
+$("login").onsubmit=e=>{e.preventDefault();login($("name").value,me&&me.token)};
+$("out").onclick=()=>location.reload();
+if(me)$("name").value=me.name;
+load();setInterval(()=>{if(!document.hidden)load()},10000);
+</script></body></html>
